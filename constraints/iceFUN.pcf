@@ -1,0 +1,39 @@
+# Physical Constraints File (PCF) for Devantech iceFUN (Lattice iCE40-HX8K CB132)
+
+# On-board 12 MHz oscillator (GBIN5)
+set_io --warn-no-port clk12MHz P7
+
+# On-board PIC16LF1459 USB-UART Bridge (3.3V CMOS via R5/R6)
+set_io --warn-no-port uart_tx  P4
+set_io --warn-no-port -pullup yes uart_rx P5
+
+# 4x8 LED Matrix Columns (rows of 8 LEDs, active-low)
+set_io --warn-no-port led1     C10
+set_io --warn-no-port led2     A10
+set_io --warn-no-port led3     D7
+set_io --warn-no-port led4     D6
+set_io --warn-no-port led5     A7
+set_io --warn-no-port led6     C7
+set_io --warn-no-port led7     A4
+set_io --warn-no-port led8     C4
+
+# 4x8 LED Matrix Column Enables (active-low)
+set_io --warn-no-port lcol1    A12
+set_io --warn-no-port lcol2    D10
+set_io --warn-no-port lcol3    A6
+set_io --warn-no-port lcol4    C5
+
+# 4 Push Buttons (on-board pull-ups, active-low when pressed)
+set_io --warn-no-port key1     C11
+set_io --warn-no-port key2     C6
+set_io --warn-no-port key3     A11
+set_io --warn-no-port key4     A5
+
+# Piezo Speaker (differential drive)
+set_io --warn-no-port spkp     M12
+set_io --warn-no-port spkm     M6
+
+# High-current RGB LED Strip Drivers (active-high)
+set_io --warn-no-port red      P14
+set_io --warn-no-port green    N14
+set_io --warn-no-port blue     L14

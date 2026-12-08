@@ -1,0 +1,17 @@
+# Build outputs
+/build/
+/pic_fw/build/
+
+# Downloaded third-party toolchains & vendor binaries
+/tools/oss-cad-suite/
+/tools/xpack-riscv-none-elf-gcc-*/
+/tools/iceFUNprog/
+
+# Tool logs
+MPLABXLog.xml*
+
+# Python / OS / Editor
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
