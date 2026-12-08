@@ -27,7 +27,7 @@ $LstPath  = "build/$Name.lst"
 
 Write-Host "=== Compiling $Name for iceFUN RV32I User RAM (0x00002000) ==="
 $gccArgs = @(
-    "-march=rv32i", "-mabi=ilp32", "-Os",
+    "-g", "-march=rv32i", "-mabi=ilp32", "-Os",
     "-ffreestanding", "-nostdlib", "-mno-relax",
     "-Wall", "-Wextra",
     "-Ifw",

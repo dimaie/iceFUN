@@ -117,29 +117,76 @@ module icefun_rv32i_top #(
     wire rst_n = por_done & ~reset_chord;
 
     // -------------------------------------------------------------------------
-    // RV32I CPU Core
+    // RV32I CPU Core & Hardware Debug Controller
     // -------------------------------------------------------------------------
-    wire        mem_valid;
-    reg         mem_ready;
-    wire [31:0] mem_addr;
-    wire [31:0] mem_wdata;
-    wire [3:0]  mem_wstrb;
+    wire        cpu_mem_valid;
+    wire        mem_ready;
+    wire [31:0] cpu_mem_addr;
+    wire [31:0] cpu_mem_wdata;
+    wire [3:0]  cpu_mem_wstrb;
     reg  [31:0] mem_rdata;
 
+    wire        dbg_halt_req;
+    wire        dbg_step_pulse;
+    wire        dbg_bp_match;
+    wire        dbg_ebreak_halt;
+    wire        dbg_set_pc;
+    wire [31:0] dbg_pc_val;
+    wire [4:0]  dbg_reg_addr;
+    wire        dbg_reg_wr;
+    wire [31:0] dbg_reg_wdata;
+    wire        dbg_cpu_reset;
+    wire        cpu_halted;
+    wire        cpu_at_fetch;
+    wire        cpu_ebreak_now;
+    wire [31:0] cpu_pc;
+    wire [31:0] cpu_instr;
+    wire [31:0] dbg_reg_rdata;
+
+    wire        dbg_mem_valid;
+    wire [31:0] dbg_mem_addr;
+    wire [31:0] dbg_mem_wdata;
+    wire [3:0]  dbg_mem_wstrb;
+
+    wire        mem_valid = cpu_halted ? dbg_mem_valid : cpu_mem_valid;
+    wire [31:0] mem_addr  = cpu_halted ? dbg_mem_addr  : cpu_mem_addr;
+    wire [31:0] mem_wdata = cpu_halted ? dbg_mem_wdata : cpu_mem_wdata;
+    wire [3:0]  mem_wstrb = cpu_halted ? dbg_mem_wstrb : cpu_mem_wstrb;
+    wire        cpu_mem_ready = cpu_halted ? 1'b0 : mem_ready;
+    wire        dbg_mem_ready = cpu_halted ? mem_ready : 1'b0;
+
     rv32i_cpu u_cpu (
-        .clk       (clk12MHz),
-        .rst_n     (rst_n),
-        .mem_valid (mem_valid),
-        .mem_ready (mem_ready),
-        .mem_addr  (mem_addr),
-        .mem_wdata (mem_wdata),
-        .mem_wstrb (mem_wstrb),
-        .mem_rdata (mem_rdata)
+        .clk             (clk12MHz),
+        .rst_n           (rst_n),
+        .mem_valid       (cpu_mem_valid),
+        .mem_ready       (cpu_mem_ready),
+        .mem_addr        (cpu_mem_addr),
+        .mem_wdata       (cpu_mem_wdata),
+        .mem_wstrb       (cpu_mem_wstrb),
+        .mem_rdata       (mem_rdata),
+        .dbg_halt_req    (dbg_halt_req),
+        .dbg_step_pulse  (dbg_step_pulse),
+        .dbg_bp_match    (dbg_bp_match),
+        .dbg_ebreak_halt (dbg_ebreak_halt),
+        .dbg_set_pc      (dbg_set_pc),
+        .dbg_pc_val      (dbg_pc_val),
+        .dbg_reg_addr    (dbg_reg_addr),
+        .dbg_reg_wr      (dbg_reg_wr),
+        .dbg_reg_wdata   (dbg_reg_wdata),
+        .dbg_cpu_reset   (dbg_cpu_reset),
+        .cpu_halted      (cpu_halted),
+        .cpu_at_fetch    (cpu_at_fetch),
+        .cpu_ebreak_now  (cpu_ebreak_now),
+        .cpu_pc          (cpu_pc),
+        .cpu_instr       (cpu_instr),
+        .dbg_reg_rdata   (dbg_reg_rdata)
     );
 
     // -------------------------------------------------------------------------
     // Address Decoding & Single-Cycle Request Strobe
     // -------------------------------------------------------------------------
+    reg         mem_ready_reg;
+    assign mem_ready = mem_ready_reg;
     // Region selection via upper address bits:
     wire sel_rom  = (mem_addr[31:13] == 19'h00000); // 0x0000_0000 - 0x0000_1FFF (8 KiB)
     wire sel_ram  = (mem_addr[31:12] == 20'h00002); // 0x0000_2000 - 0x0000_2FFF (4 KiB)
@@ -194,9 +241,15 @@ module icefun_rv32i_top #(
     //     captures the current head byte before `rd_ptr` increments!
     //   - Reading 0x1000_0004 (`mmio_uart_status_rd`): clears `rx_overrun` after
     //     capturing the status word into `mmio_rdata`.
-    wire       mmio_uart_data_rd   = bus_req && sel_mmio && !bus_wr && (mem_addr[7:0] == 8'h00);
-    wire       mmio_uart_data_wr   = bus_req && sel_mmio &&  bus_wr && (mem_addr[7:0] == 8'h00);
-    wire       mmio_uart_status_rd = bus_req && sel_mmio && !bus_wr && (mem_addr[7:0] == 8'h04);
+    wire       mmio_uart_data_rd   = bus_req && !cpu_halted && sel_mmio && !bus_wr && (mem_addr[7:0] == 8'h00);
+    wire       mmio_uart_data_wr   = bus_req && !cpu_halted && sel_mmio &&  bus_wr && (mem_addr[7:0] == 8'h00);
+    wire       mmio_uart_status_rd = bus_req && !cpu_halted && sel_mmio && !bus_wr && (mem_addr[7:0] == 8'h04);
+
+    wire       debug_mode;
+    wire       dbg_uart_tx;
+    wire       cpu_uart_tx;
+    wire       ext_rx_push;
+    wire [7:0] ext_rx_data;
 
     wire [7:0] uart_rx_data;
     wire       uart_rx_valid;
@@ -204,15 +257,17 @@ module icefun_rv32i_top #(
     wire       uart_rx_overrun;
     wire       uart_tx_busy;
 
+    assign uart_tx = debug_mode ? dbg_uart_tx : cpu_uart_tx;
+
     uart #(
         .CLK_FREQ  (12000000),
         .BAUD_RATE (115200)
     ) u_uart (
         .clk              (clk12MHz),
         .rst_n            (rst_n),
-        .uart_tx          (uart_tx),
-        .uart_rx          (uart_rx),
-        .tx_start         (mmio_uart_data_wr),
+        .uart_tx          (cpu_uart_tx),
+        .uart_rx          (debug_mode ? 1'b1 : uart_rx),
+        .tx_start         (mmio_uart_data_wr && !debug_mode),
         .tx_data          (mem_wdata[7:0]),
         .tx_busy          (uart_tx_busy),
         .rx_pop           (mmio_uart_data_rd),
@@ -220,7 +275,96 @@ module icefun_rv32i_top #(
         .rx_valid         (uart_rx_valid),
         .rx_full          (uart_rx_full),
         .rx_overrun       (uart_rx_overrun),
-        .rx_clear_overrun (mmio_uart_status_rd)
+        .rx_clear_overrun (mmio_uart_status_rd),
+        .ext_rx_push      (ext_rx_push),
+        .ext_rx_data      (ext_rx_data)
+    );
+
+    wire        wake_pulse;
+    wire        dbg_exit_mode;
+    wire [47:0] dbg_cmd_word;
+    wire        dbg_cmd_valid;
+    wire [47:0] dbg_status_word;
+    wire        dbg_status_valid;
+    wire        burst_tx_active;
+    wire [7:0]  burst_tx_byte;
+    wire        burst_tx_we;
+    wire        burst_tx_busy;
+    wire        burst_rx_active;
+    wire [7:0]  burst_rx_byte;
+    wire        burst_rx_done;
+    wire        tx_header_done;
+
+    debug_transport_uart #(
+        .CLK_FREQ  (12000000),
+        .BAUD_RATE (115200)
+    ) u_debug_uart (
+        .clk             (clk12MHz),
+        .rst_n           (rst_n),
+        .uart_rx         (uart_rx),
+        .dbg_uart_tx     (dbg_uart_tx),
+        .cpu_tx_busy     (uart_tx_busy),
+        .debug_mode      (debug_mode),
+        .wake_pulse      (wake_pulse),
+        .dbg_exit_mode   (dbg_exit_mode),
+        .status_word     (dbg_status_word),
+        .status_valid    (dbg_status_valid),
+        .cmd_word        (dbg_cmd_word),
+        .cmd_valid       (dbg_cmd_valid),
+        .burst_tx_active (burst_tx_active),
+        .burst_tx_byte   (burst_tx_byte),
+        .burst_tx_we     (burst_tx_we),
+        .burst_tx_busy   (burst_tx_busy),
+        .burst_rx_active (burst_rx_active),
+        .burst_rx_byte   (burst_rx_byte),
+        .burst_rx_done   (burst_rx_done),
+        .tx_header_done  (tx_header_done)
+    );
+
+    debug_core u_debug_core (
+        .clk              (clk12MHz),
+        .rst_n            (rst_n),
+        .debug_mode       (debug_mode),
+        .wake_pulse       (wake_pulse),
+        .dbg_exit_mode    (dbg_exit_mode),
+        .cmd_word         (dbg_cmd_word),
+        .cmd_valid        (dbg_cmd_valid),
+        .status_word      (dbg_status_word),
+        .status_valid     (dbg_status_valid),
+        .burst_tx_active  (burst_tx_active),
+        .burst_tx_byte    (burst_tx_byte),
+        .burst_tx_we      (burst_tx_we),
+        .burst_tx_busy    (burst_tx_busy),
+        .burst_rx_active  (burst_rx_active),
+        .burst_rx_byte    (burst_rx_byte),
+        .burst_rx_done    (burst_rx_done),
+        .tx_header_done   (tx_header_done),
+        .dbg_halt_req     (dbg_halt_req),
+        .dbg_step_pulse   (dbg_step_pulse),
+        .dbg_bp_match     (dbg_bp_match),
+        .dbg_ebreak_halt  (dbg_ebreak_halt),
+        .dbg_set_pc       (dbg_set_pc),
+        .dbg_pc_val       (dbg_pc_val),
+        .dbg_reg_addr     (dbg_reg_addr),
+        .dbg_reg_wr       (dbg_reg_wr),
+        .dbg_reg_wdata    (dbg_reg_wdata),
+        .dbg_cpu_reset    (dbg_cpu_reset),
+        .cpu_halted       (cpu_halted),
+        .cpu_at_fetch     (cpu_at_fetch),
+        .cpu_ebreak_now   (cpu_ebreak_now),
+        .cpu_pc           (cpu_pc),
+        .cpu_instr        (cpu_instr),
+        .dbg_reg_rdata    (dbg_reg_rdata),
+        .dbg_mem_valid    (dbg_mem_valid),
+        .dbg_mem_ready    (dbg_mem_ready),
+        .dbg_mem_addr     (dbg_mem_addr),
+        .dbg_mem_wdata    (dbg_mem_wdata),
+        .dbg_mem_wstrb    (dbg_mem_wstrb),
+        .dbg_mem_rdata    (mem_rdata),
+        .cpu_uart_tx_we   (mmio_uart_data_wr),
+        .cpu_uart_tx_data (mem_wdata[7:0]),
+        .ext_rx_push      (ext_rx_push),
+        .ext_rx_data      (ext_rx_data)
     );
 
     // -------------------------------------------------------------------------
@@ -316,15 +460,15 @@ module icefun_rv32i_top #(
 
     always @(posedge clk12MHz or negedge rst_n) begin
         if (!rst_n) begin
-            mem_ready  <= 1'b0;
-            rdata_src  <= SRC_ROM;
-            mmio_rdata <= 32'd0;
-            led_reg    <= 32'd0;
-            spk_div    <= 16'd0;
-            rgb_reg    <= 3'd0;
+            mem_ready_reg <= 1'b0;
+            rdata_src     <= SRC_ROM;
+            mmio_rdata    <= 32'd0;
+            led_reg       <= 32'd0;
+            spk_div       <= 16'd0;
+            rgb_reg       <= 3'd0;
         end else begin
             if (bus_req) begin
-                mem_ready <= 1'b1;
+                mem_ready_reg <= 1'b1;
 
                 if (sel_rom) begin
                     rdata_src <= SRC_ROM;
@@ -334,11 +478,21 @@ module icefun_rv32i_top #(
                     rdata_src <= SRC_MMIO;
                     if (sel_mmio) begin
                         if (bus_wr) begin
-                            // MMIO register writes (word-aligned offset mem_addr[7:0])
+                            // MMIO register writes (respecting byte-lane strobes)
                             case (mem_addr[7:0])
-                                8'h10: led_reg <= mem_wdata;
-                                8'h18: spk_div <= mem_wdata[15:0];
-                                8'h1C: rgb_reg <= mem_wdata[2:0];
+                                8'h10: begin
+                                    if (mem_wstrb[0]) led_reg[7:0]   <= mem_wdata[7:0];
+                                    if (mem_wstrb[1]) led_reg[15:8]  <= mem_wdata[15:8];
+                                    if (mem_wstrb[2]) led_reg[23:16] <= mem_wdata[23:16];
+                                    if (mem_wstrb[3]) led_reg[31:24] <= mem_wdata[31:24];
+                                end
+                                8'h18: begin
+                                    if (mem_wstrb[0]) spk_div[7:0]  <= mem_wdata[7:0];
+                                    if (mem_wstrb[1]) spk_div[15:8] <= mem_wdata[15:8];
+                                end
+                                8'h1C: begin
+                                    if (mem_wstrb[0]) rgb_reg <= mem_wdata[2:0];
+                                end
                                 default: ; // UART_DATA write (8'h00) handled by mmio_uart_data_wr
                             endcase
                         end else begin
@@ -362,7 +516,7 @@ module icefun_rv32i_top #(
                     end
                 end
             end else begin
-                mem_ready <= 1'b0;
+                mem_ready_reg <= 1'b0;
             end
         end
     end

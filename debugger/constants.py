@@ -1,0 +1,298 @@
+"""
+constants.py - Centralized constants for the iceFUN RV32I SoC Hardware Debugger.
+
+Contains transport protocol parameters, RV32I architectural constants/register maps,
+iceFUN SoC memory/MMIO map, polling intervals, and UI styling/menu constants.
+"""
+
+# ---------------------------------------------------------------------------
+# Serial & Hardware Transport
+# ---------------------------------------------------------------------------
+DEFAULT_BAUD_RATE = 115200
+DEFAULT_SERIAL_TIMEOUT_SEC = 1.0
+DEBUGGER_CONNECT_TIMEOUT_SEC = 0.8
+SERIAL_BUFFER_SIZE = 65536
+SERIAL_CONNECT_SETTLE_SEC = 0.05
+
+PACKET_SIZE_BYTES = 6
+MAGIC_WAKE_BYTES = b"\xA5\xDB\xD2\x96"
+PING_SIGNATURE_BYTES = b"RV32"
+PING_SIGNATURE_WORD = 0x52563332
+PING_SIGNATURE_HEX = "52563332"
+PING_SIGNATURE_DISPLAY = "0x52563332 ('RV32')"
+DETACH_ACK_WORD = 0x42594521  # "BYE!"
+
+CMD_PING = 0x01
+CMD_STATUS = 0x02
+CMD_HALT = 0x03
+CMD_RESUME = 0x04
+CMD_STEP = 0x05
+CMD_READ_MEM = 0x06
+CMD_WRITE_MEM = 0x07
+CMD_READ_REG = 0x08
+CMD_SET_PC = 0x09
+CMD_WRITE_REG = 0x0A
+CMD_SET_BP = 0x0B
+CMD_READ_BLOCK = 0x0C
+CMD_WRITE_BLOCK = 0x0D
+CMD_RESET_CPU = 0x0E
+CMD_DETACH = 0x0F
+CMD_CONSOLE_IO = 0x10
+
+STATUS_FLAG_HALTED = 0x01
+STATUS_FLAG_STEP_DONE = 0x02
+STATUS_FLAG_BP_HIT = 0x04
+STATUS_FLAG_EBREAK_HIT = 0x08
+STATUS_FLAG_CONSOLE_TX = 0x10
+
+BURST_MAX_CHUNK = 256
+BURST_MIN_COUNT = 4
+HW_BP_SLOTS = 4
+
+DEFAULT_TCP_HOST = "127.0.0.1"
+DEFAULT_TCP_PORT = 2323
+TCP_CONNECT_TIMEOUT_SEC = 2.0
+USB_SERIAL_KEYWORDS = ("usb", "serial", "ch340", "ftdi", "cp210")
+
+# ---------------------------------------------------------------------------
+# RV32I Architecture & iceFUN SoC Memory Map
+# ---------------------------------------------------------------------------
+BYTE_MASK = 0xFF
+HALF_MASK = 0xFFFF
+WORD32_MASK = 0xFFFFFFFF
+ADDR_ALIGN_MASK = 0xFFFFFFFC
+PARA_ALIGN_MASK = 0xFFFFFFF0
+
+ROM_BASE = 0x00000000
+ROM_SIZE = 0x00002000  # 8 KiB
+RAM_BASE = 0x00002000
+USER_RAM_SIZE = 0x00000C00  # 3 KiB (0x2000..0x2BFF)
+MON_RAM_BASE = 0x00002C00
+MON_RAM_SIZE = 0x00000400  # 1 KiB (0x2C00..0x2FFF)
+TOTAL_BRAM_SIZE = 0x00003000  # 12 KiB contiguous ROM+RAM
+
+MMIO_BASE = 0x10000000
+MMIO_SIZE = 0x00000040
+MMIO_UART_DATA = 0x10000000
+MMIO_UART_STATUS = 0x10000004
+MMIO_LED_MATRIX = 0x10000010
+MMIO_BUTTONS = 0x10000014
+MMIO_SPEAKER = 0x10000018
+MMIO_RGB_LED = 0x1000001C
+MMIO_TIMER_US = 0x10000020
+MMIO_TIMER_CYCLES = 0x10000024
+MMIO_SYS_INFO = 0x10000028
+
+DEFAULT_USER_SP = 0x00002BF8
+EXIT_TRAMPOLINE_ADDR = 0x00002BFC  # Contains EBREAK (0x00100073) for returning user programs
+DEFAULT_STACK_SP = 0x00002FF0
+
+EBREAK_WORD = 0x00100073
+ECALL_WORD = 0x00000073
+NOP_WORD = 0x00000013
+RET_WORD = 0x00008067
+
+# ---------------------------------------------------------------------------
+# RV32I Registers
+# ---------------------------------------------------------------------------
+ABI_REG_NAMES = (
+    "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2",
+    "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
+    "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7",
+    "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6",
+)
+X_REG_NAMES = tuple(f"x{i}" for i in range(32))
+
+REG_ID_PC = 32
+REG_ID_INSTR = 33
+
+NAME_TO_REG_ID = {}
+for _idx, (_abi, _xname) in enumerate(zip(ABI_REG_NAMES, X_REG_NAMES)):
+    NAME_TO_REG_ID[_abi.upper()] = _idx
+    NAME_TO_REG_ID[_xname.upper()] = _idx
+NAME_TO_REG_ID["FP"] = 8
+NAME_TO_REG_ID["PC"] = REG_ID_PC
+NAME_TO_REG_ID["INSTR"] = REG_ID_INSTR
+
+# ---------------------------------------------------------------------------
+# Worker Actions & Comm States
+# ---------------------------------------------------------------------------
+APP_KIND_ROM = "rom"
+APP_KIND_RAM = "ram"
+APP_KIND_EDITOR = "editor"
+EDITOR_APP_DISPLAY_NAME = "<Code Editor Program>"
+
+CMD_ACTION_EXIT = "EXIT"
+CMD_ACTION_CONNECT = "CONNECT"
+CMD_ACTION_DISCONNECT = "DISCONNECT"
+CMD_ACTION_PING = "PING"
+CMD_ACTION_STEP = "STEP"
+CMD_ACTION_STEP_OVER = "STEP_OVER"
+CMD_ACTION_RESUME = "RESUME"
+CMD_ACTION_HALT = "HALT"
+CMD_ACTION_RESET = "RESET"
+CMD_ACTION_SET_PC = "SET_PC"
+CMD_ACTION_COMPILE_UPLOAD = "COMPILE_UPLOAD"
+CMD_ACTION_SYNC_MEM = "SYNC_MEM"
+CMD_ACTION_PEEK_MEM = "PEEK_MEM"
+CMD_ACTION_WRITE_MEM = "WRITE_MEM"
+CMD_ACTION_WRITE_REG = "WRITE_REG"
+CMD_ACTION_WRITE_MMIO = "WRITE_MMIO"
+CMD_ACTION_LOAD_PROGRAM = "LOAD_PROGRAM"
+CMD_ACTION_UNLOAD_PROGRAM = "UNLOAD_PROGRAM"
+CMD_ACTION_CONSOLE_IO = "CONSOLE_IO"
+
+COMM_STATE_IDLE = "idle"
+COMM_STATE_READY = "ready"
+COMM_STATE_BUSY = "busy"
+COMM_STATE_CONNECTING = "connecting"
+COMM_STATE_ERROR = "error"
+COMM_STATE_DISCONNECTED = "disconnected"
+
+# ---------------------------------------------------------------------------
+# Polling Intervals & Timeouts
+# ---------------------------------------------------------------------------
+WORKER_QUEUE_POLL_SEC = 0.05
+TARGET_RUN_POLL_SEC = 0.05
+STEP_OVER_FAST_POLL_SEC = 0.25
+STEP_OVER_FAST_POLL_INTERVAL_SEC = 0.005
+
+ANIMATE_INTERVAL_MS = 250
+HIGHLIGHT_CLEAR_MS = 500
+EDITOR_INIT_FOCUS_MS = 100
+DIALOG_INIT_FOCUS_MS = 50
+CONSOLE_POLL_MS = 80
+
+# ---------------------------------------------------------------------------
+# UI Modes, Formats, Colors, Fonts, Menu Labels & Panel Limits
+# ---------------------------------------------------------------------------
+PANEL_MODE_SIMPLE = "Simple"
+PANEL_MODE_DEBUG = "Debug"
+PANEL_MODES = [PANEL_MODE_SIMPLE, PANEL_MODE_DEBUG]
+
+MEM_FORMAT_HEX = "Hex"
+MEM_FORMAT_BIN = "Binary"
+MEM_FORMAT_OCT = "Oct"
+MEM_FORMAT_CHAR = "Char"
+MEM_FORMATS = [MEM_FORMAT_HEX, MEM_FORMAT_BIN, MEM_FORMAT_OCT, MEM_FORMAT_CHAR]
+
+COLOR_READY = "#008000"
+COLOR_BUSY = "#0055d4"
+COLOR_WARN = "#d97706"
+COLOR_ERROR = "#cc0000"
+COLOR_DANGER = "#dc3545"
+COLOR_SUCCESS = "#28a745"
+COLOR_MUTED = "#666666"
+COLOR_DARK_MUTED = "#555555"
+COLOR_CHARCOAL = "#444444"
+COLOR_TEXT_DARK = "#212529"
+COLOR_ACCENT_BLUE = "#004085"
+COLOR_ACCENT_PURPLE = "#6f42c1"
+COLOR_PANEL_HEADER = "#cde9fa"
+COLOR_REG_LABEL_BG = "#ffffc1"
+COLOR_FLAG_LABEL_BG = "#feeeb6"
+COLOR_ASM_FG = "#000080"
+COLOR_ADDR_FG = "#333333"
+COLOR_ROW_ALT = "#fafafa"
+COLOR_GUTTER_BG = "#f0f0f0"
+COLOR_DISABLED_BG = "#f4f4f4"
+COLOR_HIGHLIGHT_PC = "#b3d7ff"
+COLOR_HIGHLIGHT_MOD = "#d2f8d2"
+COLOR_HIGHLIGHT_SELF_MOD = "#ffeb99"
+COLOR_HIGHLIGHT_BP = "#ffcccc"
+COLOR_HIGHLIGHT_STACK = "#ffccdc"
+COLOR_BP_FILL = "#DC3545"
+COLOR_BP_OUTLINE = "#A71D2A"
+COLOR_EXEC_ARROW_FILL = "#004085"
+COLOR_EXEC_ARROW_OUTLINE = "#002752"
+COLOR_SYM_BANNER_BG = "#eef6ff"
+COLOR_SYM_BANNER_FG = "#003366"
+COLOR_TOOLTIP_BG = "#ffffe0"
+COLOR_TOOLTIP_FG = "#111111"
+COLOR_TOOLTIP_BORDER = "#666666"
+
+SYNTAX_TAG_COMMENT = "syntax_comment"
+SYNTAX_TAG_STRING = "syntax_string"
+SYNTAX_TAG_LABEL = "syntax_label"
+SYNTAX_TAG_INSTRUCTION = "syntax_instruction"
+SYNTAX_TAG_REGISTER = "syntax_register"
+SYNTAX_TAG_NUMBER = "syntax_number"
+
+COLOR_SYNTAX_COMMENT = "#808080"
+COLOR_SYNTAX_STRING = "#a31515"
+COLOR_SYNTAX_LABEL = "#008000"
+COLOR_SYNTAX_INSTRUCTION = "#0000ff"
+COLOR_SYNTAX_REGISTER = "#0000a0"
+COLOR_SYNTAX_NUMBER = "#ff8000"
+
+FONT_UI_TITLE = ("Arial", 10, "bold")
+FONT_UI_TITLE_LG = ("Arial", 11, "bold")
+FONT_UI_BODY = ("Arial", 9)
+FONT_UI_BODY_BOLD = ("Arial", 9, "bold")
+FONT_UI_SMALL = ("Arial", 8)
+FONT_UI_SMALL_BOLD = ("Arial", 8, "bold")
+FONT_MONO_CODE = ("Courier", 10)
+FONT_MONO_CODE_BOLD = ("Courier", 10, "bold")
+FONT_MONO_SM = ("Courier", 9)
+FONT_MONO_SM_BOLD = ("Courier", 9, "bold")
+
+# Windows virtual keycodes used for layout-independent editor shortcuts
+VK_KEY_A = 65
+VK_KEY_C = 67
+VK_KEY_V = 86
+VK_KEY_X = 88
+VK_KEY_Y = 89
+VK_KEY_Z = 90
+
+# Shared menu item labels
+MENU_FILE_OPEN = "Open"
+MENU_FILE_SAVE = "Save"
+MENU_FILE_SAVE_AS = "Save As.."
+MENU_FILE_SAVE_BIN = "Save Binary / IHEX.."
+MENU_FILE_CONSOLE = "Target UART Console..."
+MENU_FILE_EXIT = "Exit"
+
+MENU_EDIT_UNDO = "Undo"
+MENU_EDIT_REDO = "Redo"
+MENU_EDIT_CUT = "Cut"
+MENU_EDIT_COPY = "Copy"
+MENU_EDIT_PASTE = "Paste"
+MENU_EDIT_SELECT_ALL = "Select All"
+MENU_EDIT_CLEAR = "Clear Editor"
+
+MENU_DEBUG_LOAD_APP = "Load Program (.ELF / .IHEX / .BIN)..."
+MENU_DEBUG_ATTACH_ROM = "Attach to Monitor ROM"
+MENU_DEBUG_UNLOAD_APP = "Unload Program (Return to ROM)"
+MENU_DEBUG_COMPILE = "Compile / Assemble & Upload"
+MENU_DEBUG_RUN = "Run"
+MENU_DEBUG_STEP_OVER = "Step Over"
+MENU_DEBUG_STEP_INTO = "Step Into"
+MENU_DEBUG_STOP = "Stop / Halt"
+MENU_DEBUG_RESET = "Reset"
+MENU_DEBUG_ANIMATE = "Animate"
+MENU_DEBUG_CLEAR_BPS = "Clear All Breakpoints"
+MENU_DEBUG_LOAD_SYMBOLS = "Load Symbols (.ELF / .MAP / .LST)..."
+MENU_DEBUG_CLEAR_SYMBOLS = "Clear Symbols"
+
+MENU_TARGET_CONNECT = "Connect..."
+MENU_TARGET_DISCONNECT = "Disconnect"
+MENU_TARGET_PING = "Ping Test"
+
+DEFAULT_PANEL_ROWS = 8
+DEFAULT_DEBUG_PANEL_ROWS = 12
+DEFAULT_SIMPLE_PANEL_ROWS = 5
+DEFAULT_STACK_PANEL_ROWS = 2
+PANEL_WHEEL_SCROLL_LINES = 1
+PANEL_SCROLL_SYNC_DEBOUNCE_MS = 120
+MEM_HOVER_TOOLTIP_DELAY_MS = 120
+BYTES_PER_HEX_ROW = 16
+BYTES_PER_RV32I_INSTR = 4
+MIN_DISASM_SYNC_BYTES = 64
+CODE_SYNC_WINDOW_BYTES = 80
+STACK_SYNC_WINDOW_BYTES = 32
+MAX_INLINE_SOURCE_CHARS = 56
+MAX_RECENT_PROGRAMS = 10
+
+DEFAULT_WIN_GEOMETRY = "1360x920"
+DEFAULT_WIN_MIN_W = 1120
+DEFAULT_WIN_MIN_H = 740

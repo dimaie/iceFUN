@@ -91,3 +91,22 @@ Then type `load` in PuTTY, paste the generated `build/*.ihex`, and run `g 2000`.
 - `rgb <0..7>` — Set RGB LED outputs
 - `demo` — Run scratch RAM + LED + RGB self-test
 - `reset` — Warm restart monitor
+
+## Remote Hardware Debugger (`debugger/`)
+The SoC includes an on-chip hardware debug core (`rtl/debug_core.v`, `rtl/debug_transport_uart.v`) that shares `COM18` (`115200 8N1`) transparently with the Monitor ROM. Flash `build/soc.bin` to enable it on hardware.
+
+```powershell
+# Launch GUI debugger (auto-detects COM18)
+python -m debugger
+
+# Open a specific assembly/C file or TCP bridge
+python -m debugger fw/examples/hello_ram/hello_ram.c --port COM18
+python -m debugger --port tcp://127.0.0.1:2323
+
+# CLI / interactive REPL
+python -m debugger --port COM18 --ping
+python -m debugger --port COM18 --cli
+```
+
+- **Shortcuts**: `F9` Compile/Assemble & Upload, `Ctrl+L` Load `.elf`/`.ihex`/`.bin` or Attach Monitor ROM, `F5` Run, `F10` Step Over, `F11` Step Into, `Shift+F5` Stop/Halt, `F8` Animate, `Ctrl+R` Reset, `Ctrl+M` Target UART Console & Peripherals.
+- **Breakpoints**: Up to 4 hardware breakpoints work across both Monitor ROM and User RAM; additional User RAM breakpoints use `EBREAK` patches.

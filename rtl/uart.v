@@ -49,7 +49,11 @@ module uart #(
     output wire       rx_valid,         // HIGH when RX FIFO is non-empty
     output wire       rx_full,          // HIGH when RX FIFO holds 16 bytes
     output reg        rx_overrun,       // Sticky flag: set if byte arrived when full & !rx_pop
-    input  wire       rx_clear_overrun  // 1-cycle strobe to clear rx_overrun
+    input  wire       rx_clear_overrun, // 1-cycle strobe to clear rx_overrun
+
+    // External RX FIFO injection (for debugger console bridge)
+    input  wire       ext_rx_push,      // 1-cycle strobe to push ext_rx_data into FIFO
+    input  wire [7:0] ext_rx_data       // Injected byte from debugger host
 );
     // Integer-rounded baud tick period: adding (BAUD_RATE / 2) rounds to nearest
     localparam integer DIV      = (CLK_FREQ + (BAUD_RATE / 2)) / BAUD_RATE; // 104 for 12MHz/115200
@@ -227,8 +231,10 @@ module uart #(
 
     // Allow pushing into a full FIFO ONLY if a simultaneous pop frees a slot
     // on the very same clock cycle.
-    wire do_push = rx_push && (!rx_full || rx_pop);
-    wire do_pop  = rx_pop  && rx_valid;
+    wire       fifo_in_push = rx_push || ext_rx_push;
+    wire [7:0] fifo_in_byte = ext_rx_push ? ext_rx_data : rx_push_byte;
+    wire       do_push      = fifo_in_push && (!rx_full || rx_pop);
+    wire       do_pop       = rx_pop && rx_valid;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -241,11 +247,11 @@ module uart #(
             // occurs on the exact same cycle, setting rx_overrun wins (later NBA).
             if (rx_clear_overrun)
                 rx_overrun <= 1'b0;
-            if (rx_push && rx_full && !rx_pop)
+            if (fifo_in_push && rx_full && !rx_pop)
                 rx_overrun <= 1'b1;
 
             if (do_push) begin
-                fifo_mem[wr_ptr] <= rx_push_byte;
+                fifo_mem[wr_ptr] <= fifo_in_byte;
                 wr_ptr           <= wr_ptr + 4'd1;
             end
             if (do_pop) begin

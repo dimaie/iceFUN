@@ -54,7 +54,25 @@ module rv32i_cpu (
     output reg  [31:0] mem_addr,   // Word-aligned byte address (addr[1:0] == 2'b00)
     output reg  [31:0] mem_wdata,  // Write data (lane-replicated for SB/SH)
     output reg  [3:0]  mem_wstrb,  // Byte write enables: 4'b0000 = Read, else Write
-    input  wire [31:0] mem_rdata   // Read data returned by memory/MMIO on mem_ready
+    input  wire [31:0] mem_rdata,  // Read data returned by memory/MMIO on mem_ready
+
+    // Hardware Debug Interface (non-intrusive when dbg_halt_req=0)
+    input  wire        dbg_halt_req,    // Hold/enter S_HALTED at instruction boundary
+    input  wire        dbg_step_pulse,  // 1-cycle pulse while halted to step 1 instr
+    input  wire        dbg_bp_match,    // Combinational HW breakpoint match at S_FETCH_ADDR
+    input  wire        dbg_ebreak_halt, // 1 = EBREAK halts in place instead of warm reset
+    input  wire        dbg_set_pc,      // 1-cycle pulse to force PC while halted
+    input  wire [31:0] dbg_pc_val,      // Target PC for dbg_set_pc or dbg_cpu_reset
+    input  wire [4:0]  dbg_reg_addr,    // Register file tap index (0..31) while halted
+    input  wire        dbg_reg_wr,      // 1-cycle write pulse to register file while halted
+    input  wire [31:0] dbg_reg_wdata,   // Register value to write while halted
+    input  wire        dbg_cpu_reset,   // 1-cycle reset pulse while halted
+    output wire        cpu_halted,      // HIGH when FSM is in S_HALTED
+    output wire        cpu_at_fetch,    // HIGH when FSM is in S_FETCH_ADDR
+    output wire        cpu_ebreak_now,  // HIGH for 1 cycle when EBREAK halts in debug mode
+    output wire [31:0] cpu_pc,          // Current PC
+    output wire [31:0] cpu_instr,       // Current instruction register
+    output wire [31:0] dbg_reg_rdata    // Synchronous read data from register tap
 );
     // -------------------------------------------------------------------------
     // RV32I Major Opcodes (instr[6:0])
@@ -81,6 +99,7 @@ module rv32i_cpu (
     localparam [2:0] S_DECODE     = 3'd2; // 1-cycle stall so EBR register file outputs rs1_raw/rs2_raw
     localparam [2:0] S_EXEC       = 3'd3; // Execute instruction / initiate LOAD or STORE
     localparam [2:0] S_MEM_WAIT   = 3'd4; // Wait for LOAD/STORE mem_ready and retire instruction
+    localparam [2:0] S_HALTED     = 3'd5; // Halted at instruction boundary for hardware debugger
 
     reg [2:0]  state;    // Current FSM state
     reg [31:0] pc;       // Program Counter (byte address of current instruction)
@@ -260,12 +279,27 @@ module rv32i_cpu (
     reg        reg_we;
     reg [31:0] reg_wdata;
 
+    // Debug tap mux (preserves 1R1W EBR inference with zero extra ports)
+    wire        cpu_is_halted = (state == S_HALTED);
+    wire [4:0]  rf_raddr_a    = cpu_is_halted ? dbg_reg_addr : rs1;
+    wire        rf_we         = cpu_is_halted ? (dbg_reg_wr && (dbg_reg_addr != 5'd0))
+                                              : (reg_we && (rd != 5'd0));
+    wire [4:0]  rf_waddr      = cpu_is_halted ? dbg_reg_addr : rd;
+    wire [31:0] rf_wdata      = cpu_is_halted ? dbg_reg_wdata : reg_wdata;
+
+    assign cpu_halted     = cpu_is_halted;
+    assign cpu_at_fetch   = (state == S_FETCH_ADDR);
+    assign cpu_ebreak_now = (state == S_EXEC) && (opcode == OP_SYSTEM) && (funct3 == 3'b000) && instr[20] && dbg_ebreak_halt;
+    assign cpu_pc         = pc;
+    assign cpu_instr      = instr;
+    assign dbg_reg_rdata  = (dbg_reg_addr == 5'd0) ? 32'd0 : rs1_raw;
+
     always @(posedge clk) begin
-        if (reg_we && (rd != 5'd0)) begin
-            regs_a[rd] <= reg_wdata;
-            regs_b[rd] <= reg_wdata;
+        if (rf_we) begin
+            regs_a[rf_waddr] <= rf_wdata;
+            regs_b[rf_waddr] <= rf_wdata;
         end
-        rs1_raw <= regs_a[rs1];
+        rs1_raw <= regs_a[rf_raddr_a];
         rs2_raw <= regs_b[rs2];
     end
 
@@ -296,11 +330,17 @@ module rv32i_cpu (
                 // is active and committed to EBR at the end of this cycle.)
                 // -------------------------------------------------------------
                 S_FETCH_ADDR: begin
-                    mem_valid <= 1'b1;
-                    mem_addr  <= pc;
-                    mem_wstrb <= 4'b0000; // Read transaction
-                    mem_wdata <= 32'd0;
-                    state     <= S_FETCH_WAIT;
+                    if (dbg_halt_req || dbg_bp_match) begin
+                        mem_valid <= 1'b0;
+                        mem_wstrb <= 4'b0000;
+                        state     <= S_HALTED;
+                    end else begin
+                        mem_valid <= 1'b1;
+                        mem_addr  <= pc;
+                        mem_wstrb <= 4'b0000; // Read transaction
+                        mem_wdata <= 32'd0;
+                        state     <= S_FETCH_WAIT;
+                    end
                 end
 
                 // -------------------------------------------------------------
@@ -406,7 +446,31 @@ module rv32i_cpu (
                                     mem_wdata <= {2{rs2_val[15:0]}};
                                     mem_wstrb <= eff_addr[1] ? 4'b1100 : 4'b0011;
                                 end
-                                default: begin // SW
+                                // -------------------------------------------------------------
+                // S_HALTED: Frozen at instruction boundary for hardware debugger
+                // -------------------------------------------------------------
+                S_HALTED: begin
+                    mem_valid <= 1'b0;
+                    mem_wstrb <= 4'b0000;
+                    if (dbg_cpu_reset) begin
+                        pc    <= {dbg_pc_val[31:2], 2'b00};
+                        instr <= 32'h0000_0013; // NOP
+                        if (!dbg_halt_req)
+                            state <= S_FETCH_ADDR;
+                    end else if (dbg_set_pc) begin
+                        pc <= {dbg_pc_val[31:2], 2'b00};
+                    end else if (dbg_step_pulse || !dbg_halt_req) begin
+                        // Jump directly to S_FETCH_WAIT so stepping/resuming off a HW BP
+                        // executes the current instruction once before re-checking dbg_bp_match.
+                        mem_valid <= 1'b1;
+                        mem_addr  <= pc;
+                        mem_wstrb <= 4'b0000;
+                        mem_wdata <= 32'd0;
+                        state     <= S_FETCH_WAIT;
+                    end
+                end
+
+                default: begin // SW
                                     mem_wdata <= rs2_val;
                                     mem_wstrb <= 4'b1111;
                                 end
@@ -422,16 +486,47 @@ module rv32i_cpu (
 
                         OP_SYSTEM: begin
                             if (funct3 == 3'b000) begin
-                                // ECALL / EBREAK -> warm restart to monitor ROM entry
-                                pc <= 32'h0000_0000;
+                                if (instr[20] && dbg_ebreak_halt) begin
+                                    // EBREAK in debug mode -> halt in place at EBREAK PC
+                                    pc    <= pc;
+                                    state <= S_HALTED;
+                                end else begin
+                                    // ECALL / EBREAK (non-debug) -> warm restart to monitor ROM entry
+                                    pc    <= 32'h0000_0000;
+                                    state <= S_FETCH_ADDR;
+                                end
                             end else begin
                                 // CSR instructions are not implemented; advance as NOP
-                                pc <= pc + 32'd4;
+                                pc    <= pc + 32'd4;
+                                state <= S_FETCH_ADDR;
                             end
-                            state <= S_FETCH_ADDR;
                         end
 
-                        default: begin
+                        // -------------------------------------------------------------
+                // S_HALTED: Frozen at instruction boundary for hardware debugger
+                // -------------------------------------------------------------
+                S_HALTED: begin
+                    mem_valid <= 1'b0;
+                    mem_wstrb <= 4'b0000;
+                    if (dbg_cpu_reset) begin
+                        pc    <= {dbg_pc_val[31:2], 2'b00};
+                        instr <= 32'h0000_0013; // NOP
+                        if (!dbg_halt_req)
+                            state <= S_FETCH_ADDR;
+                    end else if (dbg_set_pc) begin
+                        pc <= {dbg_pc_val[31:2], 2'b00};
+                    end else if (dbg_step_pulse || !dbg_halt_req) begin
+                        // Jump directly to S_FETCH_WAIT so stepping/resuming off a HW BP
+                        // executes the current instruction once before re-checking dbg_bp_match.
+                        mem_valid <= 1'b1;
+                        mem_addr  <= pc;
+                        mem_wstrb <= 4'b0000;
+                        mem_wdata <= 32'd0;
+                        state     <= S_FETCH_WAIT;
+                    end
+                end
+
+                default: begin
                             // Illegal/unimplemented opcode: skip gracefully
                             pc    <= pc + 32'd4;
                             state <= S_FETCH_ADDR;
@@ -452,6 +547,30 @@ module rv32i_cpu (
                         mem_wstrb <= 4'b0000;
                         pc        <= pc + 32'd4;
                         state     <= S_FETCH_ADDR;
+                    end
+                end
+
+                // -------------------------------------------------------------
+                // S_HALTED: Frozen at instruction boundary for hardware debugger
+                // -------------------------------------------------------------
+                S_HALTED: begin
+                    mem_valid <= 1'b0;
+                    mem_wstrb <= 4'b0000;
+                    if (dbg_cpu_reset) begin
+                        pc    <= {dbg_pc_val[31:2], 2'b00};
+                        instr <= 32'h0000_0013; // NOP
+                        if (!dbg_halt_req)
+                            state <= S_FETCH_ADDR;
+                    end else if (dbg_set_pc) begin
+                        pc <= {dbg_pc_val[31:2], 2'b00};
+                    end else if (dbg_step_pulse || !dbg_halt_req) begin
+                        // Jump directly to S_FETCH_WAIT so stepping/resuming off a HW BP
+                        // executes the current instruction once before re-checking dbg_bp_match.
+                        mem_valid <= 1'b1;
+                        mem_addr  <= pc;
+                        mem_wstrb <= 4'b0000;
+                        mem_wdata <= 32'd0;
+                        state     <= S_FETCH_WAIT;
                     end
                 end
 
