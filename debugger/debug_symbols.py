@@ -356,6 +356,37 @@ class DebugSymbolTable:
         self.sorted_symbols = entries
         self._sorted_phys = [x[0] for x in entries]
 
+    def load_from_maps(
+        self,
+        symbols: Dict[int, str],
+        lines: Dict[int, Tuple[str, int]],
+        source_path: str,
+        format_name: str,
+        source_dirs: Optional[List[str]] = None,
+        inline_sources: Optional[Dict[str, str]] = None,
+    ) -> Tuple[bool, str]:
+        """Populates symbols and source-line maps directly from in-memory dictionaries."""
+        clean_syms = {
+            (addr & WORD32_MASK): name
+            for addr, name in (symbols or {}).items()
+            if name and not name.startswith(".L")
+        }
+        self._apply_parsed(
+            clean_syms,
+            dict(lines or {}),
+            source_path or "editor.c",
+            format_name or "RV32CC",
+            list(source_dirs or []),
+        )
+        if inline_sources:
+            for src_key, src_text in inline_sources.items():
+                if not src_key:
+                    continue
+                split_lines = src_text.splitlines()
+                self.source_cache[src_key.lower()] = split_lines
+                self.source_cache[os.path.basename(src_key).lower()] = split_lines
+        return True, self.summary_info
+
     def get_symbol(self, addr: int) -> Optional[str]:
         return self.symbols_by_phys.get(addr & WORD32_MASK)
 

@@ -1,0 +1,39 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "iceFUN Debugger (GUI)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "debugger",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "iceFUN Debugger (GUI - hello_ram.c)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "debugger",
+      "args": [
+        "fw/examples/hello_ram/hello_ram.c"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    },
+    {
+      "name": "iceFUN Debugger Tests (pytest)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": [
+        "tests/test_debugger.py",
+        "-v"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}

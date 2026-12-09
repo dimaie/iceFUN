@@ -16,8 +16,13 @@ from .constants import (
     COLOR_SYNTAX_NUMBER,
     COLOR_SYNTAX_REGISTER,
     COLOR_SYNTAX_STRING,
+    COLOR_TOOLTIP_BG,
+    COLOR_TOOLTIP_BORDER,
+    COLOR_TOOLTIP_FG,
     FONT_MONO_CODE,
     FONT_MONO_CODE_BOLD,
+    FONT_MONO_SM,
+    INSN_HOVER_TOOLTIP_DELAY_MS,
     MENU_EDIT_COPY,
     MENU_EDIT_CUT,
     MENU_EDIT_PASTE,
@@ -38,6 +43,8 @@ from .constants import (
     VK_KEY_Z,
     X_REG_NAMES,
 )
+from .rv32i_assembler import is_c_source
+from .rv32i_help import extract_asm_token_at, format_instruction_help, get_instruction_help
 
 RV32I_INSTRUCTIONS = {
     "lui", "auipc", "jal", "jalr", "beq", "bne", "blt", "bge", "bltu", "bgeu",
@@ -119,6 +126,17 @@ class CodeEditor(tk.Frame):
         self.code_text.bind("<Control-y>", self.on_redo)
         self.code_text.bind("<Control-Y>", self.on_redo)
         self.code_text.bind("<Control-KeyPress>", self.on_ctrl_keypress)
+
+        self._hover_after_id = None
+        self._hover_tooltip = None
+        self._hover_tooltip_lbl = None
+        self._hover_target = None
+        self.code_text.bind("<Motion>", self._on_editor_hover_motion, add="+")
+        self.code_text.bind("<Leave>", lambda e: self._hide_insn_tooltip(), add="+")
+        self.code_text.bind("<ButtonPress>", lambda e: self._hide_insn_tooltip(), add="+")
+        self.code_text.bind("<KeyPress>", lambda e: self._hide_insn_tooltip(), add="+")
+        self.code_text.bind("<MouseWheel>", lambda e: self._hide_insn_tooltip(), add="+")
+        self.code_text.bind("<Destroy>", lambda e: self._hide_insn_tooltip(), add="+")
 
     def get_text(self):
         return self.code_text.get("1.0", tk.END)
@@ -316,3 +334,130 @@ class CodeEditor(tk.Frame):
 
             for m in re.finditer(r"\b(?:0x[0-9A-Fa-f]+|0b[01]+|[0-9]+)[uUlL]*\b", code_part):
                 self.code_text.tag_add(SYNTAX_TAG_NUMBER, f"{line_idx}.{m.start()}", f"{line_idx}.{m.end()}")
+
+    def _get_hovered_asm_command(self, x_px: int, y_px: int):
+        """Returns `(line_no, col, token)` if `(x_px, y_px)` is over a documented RV32I command."""
+        try:
+            idx = self.code_text.index(f"@{x_px},{y_px}")
+            bbox = self.code_text.bbox(idx)
+        except Exception:
+            return None
+        if not bbox:
+            return None
+        bx, by, bw, bh = bbox
+        if not (bx - 2 <= x_px <= bx + bw + 2 and by - 1 <= y_px <= by + bh + 1):
+            return None
+
+        tags = self.code_text.tag_names(idx)
+        if SYNTAX_TAG_COMMENT in tags or SYNTAX_TAG_STRING in tags or SYNTAX_TAG_LABEL in tags:
+            return None
+
+        cur_file = getattr(self.app, "current_file", None)
+        if is_c_source(self.get_text(), filename=cur_file):
+            return None
+
+        line_str, col_str = idx.split(".")
+        line_no = int(line_str)
+        col = int(col_str)
+        line_text = self.code_text.get(f"{line_no}.0", f"{line_no}.end")
+        tok = extract_asm_token_at(line_text, col)
+        if not tok or get_instruction_help(tok) is None:
+            return None
+        return (line_no, col, tok.lower())
+
+    def _position_tooltip(self, x_root: int, y_root: int):
+        if not self._hover_tooltip or not self._hover_tooltip.winfo_exists():
+            return
+        self._hover_tooltip.update_idletasks()
+        tip_w = max(120, self._hover_tooltip.winfo_reqwidth())
+        tip_h = max(32, self._hover_tooltip.winfo_reqheight())
+        scr_w = self.winfo_screenwidth()
+        scr_h = self.winfo_screenheight()
+        pos_x = min(x_root + 12, max(0, scr_w - tip_w - 4))
+        pos_y = min(y_root + 18, max(0, scr_h - tip_h - 4))
+        self._hover_tooltip.wm_geometry(f"+{pos_x}+{pos_y}")
+
+    def _hide_insn_tooltip(self):
+        if self._hover_after_id:
+            try:
+                self.after_cancel(self._hover_after_id)
+            except Exception:
+                pass
+            self._hover_after_id = None
+        self._hover_target = None
+        if self._hover_tooltip is not None:
+            try:
+                if self._hover_tooltip.winfo_exists():
+                    self._hover_tooltip.destroy()
+            except Exception:
+                pass
+            self._hover_tooltip = None
+            self._hover_tooltip_lbl = None
+
+    def _on_editor_hover_motion(self, event):
+        hit = self._get_hovered_asm_command(event.x, event.y)
+        if hit is None:
+            self._hide_insn_tooltip()
+            return
+
+        line_no, _col, tok = hit
+        target_key = (line_no, tok)
+        if self._hover_target == target_key and self._hover_tooltip and self._hover_tooltip.winfo_exists():
+            self._position_tooltip(event.x_root, event.y_root)
+            return
+
+        if self._hover_after_id:
+            try:
+                self.after_cancel(self._hover_after_id)
+            except Exception:
+                pass
+            self._hover_after_id = None
+
+        self._hover_target = target_key
+        xr, yr = event.x_root, event.y_root
+        try:
+            self._hover_after_id = self.after(
+                INSN_HOVER_TOOLTIP_DELAY_MS,
+                lambda k=target_key, t=tok, x=xr, y=yr: self._show_insn_tooltip(t, x, y, expected_key=k),
+            )
+        except Exception:
+            pass
+
+    def _show_insn_tooltip(self, token: str, x_root: int, y_root: int, expected_key=None):
+        self._hover_after_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        if expected_key is not None and self._hover_target != expected_key:
+            return
+        text = format_instruction_help(token)
+        if not text:
+            return
+
+        if self._hover_tooltip is None or not self._hover_tooltip.winfo_exists():
+            tip = tk.Toplevel(self)
+            tip.wm_overrideredirect(True)
+            try:
+                tip.wm_attributes("-topmost", True)
+            except Exception:
+                pass
+            border = tk.Frame(tip, bg=COLOR_TOOLTIP_BORDER, bd=1)
+            border.pack(fill=tk.BOTH, expand=True)
+            lbl = tk.Label(
+                border,
+                text=text,
+                bg=COLOR_TOOLTIP_BG,
+                fg=COLOR_TOOLTIP_FG,
+                font=FONT_MONO_SM,
+                justify=tk.LEFT,
+                padx=6,
+                pady=3,
+            )
+            lbl.pack()
+            self._hover_tooltip = tip
+            self._hover_tooltip_lbl = lbl
+        else:
+            self._hover_tooltip_lbl.config(text=text)
+        self._position_tooltip(x_root, y_root)

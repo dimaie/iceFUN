@@ -22,6 +22,7 @@ from .constants import (
     APP_KIND_RAM,
     APP_KIND_ROM,
     BYTE_MASK,
+    C_COMPILER_AUTO,
     CMD_ACTION_COMPILE_UPLOAD,
     CMD_ACTION_CONNECT,
     CMD_ACTION_CONSOLE_IO,
@@ -80,7 +81,7 @@ from .constants import (
 )
 from .cpu_state import RV32ICPUState
 from .debug_symbols import DebugSymbolTable, parse_elf_image, parse_ihex
-from .rv32i_assembler import RV32IAssembler, compile_c_source, is_c_source
+from .rv32i_assembler import RV32IAssembler, compile_c_source_ex, is_c_source
 from .rv32i_disassembler import RV32IDisassembler, is_call_instruction
 from .transport import RV32Transport, find_default_port
 
@@ -178,6 +179,8 @@ class RV32IDebugger:
 
         self.start_addr = RAM_BASE
         self.is_dirty = False
+        self.c_compiler_mode = C_COMPILER_AUTO
+        self.last_compiler_used = ""
         self.assembler = RV32IAssembler()
         self.disassembler = RV32IDisassembler(use_abi=True)
         self.current_state = RV32ICPUState()
@@ -345,21 +348,46 @@ class RV32IDebugger:
         self.cmd_queue.put((CMD_ACTION_SET_PC, (addr, visible_ranges), callback))
 
     def compile_source_local(self, source_text: str, source_filename: Optional[str] = None):
-        """Compiles C (via GCC) or assembles RV32I ASM locally.
+        """Compiles C (via built-in RV32CC or optional GCC) or assembles RV32I ASM locally.
         Returns `(code_bytes, origin, entry_pc, elf_bytes_or_None)`.
         """
         if is_c_source(source_text, filename=source_filename):
-            code_bytes, origin, entry_pc, elf_bytes = compile_c_source(source_text, source_filename=source_filename)
+            res = compile_c_source_ex(
+                source_text,
+                source_filename=source_filename,
+                compiler_mode=self.c_compiler_mode,
+            )
+            code_bytes = res["bin_bytes"]
+            origin = res["load_addr"]
+            entry_pc = res["entry_pc"]
+            elf_bytes = res["elf_bytes"]
+            self.last_compiler_used = res.get("compiler_used", "")
             self.start_addr = origin
             self.addr_to_line = {}
             self.line_to_addr = {}
             self.label_to_addr = {}
+            src_dirs = [os.path.dirname(os.path.abspath(source_filename))] if source_filename else []
             if elf_bytes:
-                src_dirs = [os.path.dirname(os.path.abspath(source_filename))] if source_filename else []
                 self.debug_symbols.load_from_bytes(elf_bytes, source_filename or "editor.elf", source_dirs=src_dirs)
                 self.label_to_addr = dict(self.debug_symbols.symbols_by_name)
+            else:
+                src_label = source_filename or "user_prog.c"
+                self.debug_symbols.load_from_maps(
+                    symbols=res.get("symbols", {}),
+                    lines=res.get("source_lines", {}),
+                    source_path=src_label,
+                    format_name="RV32CC",
+                    source_dirs=src_dirs,
+                    inline_sources={src_label: source_text, "user_prog.c": source_text},
+                )
+                self.label_to_addr = dict(self.debug_symbols.symbols_by_name)
+                for pc_addr, (_sf, ln) in (res.get("source_lines") or {}).items():
+                    self.addr_to_line[pc_addr] = ln
+                    if ln not in self.line_to_addr:
+                        self.line_to_addr[ln] = pc_addr
             return code_bytes, origin, entry_pc, elf_bytes
 
+        self.last_compiler_used = "asm"
         code_bytes, origin = self.assembler.assemble(source_text, default_origin=RAM_BASE)
         self.start_addr = origin
         self.addr_to_line = dict(self.assembler.addr_to_line)

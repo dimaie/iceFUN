@@ -16,7 +16,17 @@ import subprocess
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
-from .constants import ABI_REG_NAMES, RAM_BASE, USER_RAM_SIZE, WORD32_MASK, X_REG_NAMES
+from .constants import (
+    ABI_REG_NAMES,
+    C_COMPILER_AUTO,
+    C_COMPILER_BUILTIN,
+    C_COMPILER_GCC,
+    RAM_BASE,
+    USER_RAM_SIZE,
+    WORD32_MASK,
+    X_REG_NAMES,
+)
+from .rv32cc_bridge import compile_c_to_rv32i_asm, is_rv32cc_available
 
 
 # Build register name -> index map
@@ -136,7 +146,19 @@ def _unescape_c_string(s: str) -> bytes:
         ch = s[i]
         if ch == "\\" and i + 1 < len(s):
             nxt = s[i + 1]
-            esc_map = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92, '"': 34, "'": 39}
+            esc_map = {
+                "a": 7,
+                "b": 8,
+                "f": 12,
+                "n": 10,
+                "r": 13,
+                "t": 9,
+                "v": 11,
+                "0": 0,
+                "\\": 92,
+                '"': 34,
+                "'": 39,
+            }
             if nxt in esc_map:
                 out.append(esc_map[nxt])
                 i += 2
@@ -225,6 +247,8 @@ class RV32IAssembler:
         self.addr_to_line: Dict[int, int] = {}
         self.line_to_addr: Dict[int, int] = {}
         self.label_to_addr: Dict[str, int] = {}
+        self.source_files: Dict[int, str] = {}
+        self.addr_to_source_loc: Dict[int, Tuple[str, int]] = {}
         self.equs: Dict[str, int] = {}
 
     @staticmethod
@@ -550,6 +574,8 @@ class RV32IAssembler:
         self.addr_to_line = {}
         self.line_to_addr = {}
         self.label_to_addr = {}
+        self.source_files = {}
+        self.addr_to_source_loc = {}
         self.equs = {}
 
         lines = source_text.splitlines()
@@ -559,6 +585,7 @@ class RV32IAssembler:
         for pass_num in (1, 2):
             pc = self.origin
             out = bytearray()
+            cur_source_loc: Optional[Tuple[str, int]] = None
 
             for line_no, raw in enumerate(lines, start=1):
                 clean = _strip_comment(raw).strip()
@@ -609,7 +636,41 @@ class RV32IAssembler:
                     pc = new_pc
                     continue
 
-                if head_low in (".text", ".data", ".rodata", ".bss", ".section", ".globl", ".global", ".extern"):
+                if head_low in (
+                    ".text",
+                    ".data",
+                    ".rodata",
+                    ".bss",
+                    ".section",
+                    ".globl",
+                    ".global",
+                    ".extern",
+                    ".type",
+                    ".size",
+                    ".option",
+                    ".attribute",
+                    ".ident",
+                    ".local",
+                ):
+                    continue
+
+                if head_low == ".file":
+                    m_file = re.match(r'^(\d+)\s+"(.+)"$', arg_str)
+                    if m_file:
+                        self.source_files[int(m_file.group(1))] = m_file.group(2)
+                    continue
+
+                if head_low == ".loc":
+                    loc_parts = arg_str.split()
+                    if len(loc_parts) >= 2:
+                        try:
+                            fid = int(loc_parts[0])
+                            src_ln = int(loc_parts[1])
+                            src_path = self.source_files.get(fid, "")
+                            if src_path and src_ln > 0:
+                                cur_source_loc = (src_path, src_ln)
+                        except ValueError:
+                            pass
                     continue
 
                 if head_low in (".align", ".p2align", ".balign"):
@@ -674,6 +735,8 @@ class RV32IAssembler:
                 if pass_num == 2:
                     self.addr_to_line[pc] = line_no
                     self.line_to_addr[line_no] = pc
+                    if cur_source_loc is not None:
+                        self.addr_to_source_loc[pc] = cur_source_loc
 
                 for w in words:
                     out.extend((w & WORD32_MASK).to_bytes(4, "little"))
@@ -685,11 +748,57 @@ class RV32IAssembler:
         return self.code, self.origin
 
 
-def compile_c_source(source_text: str, source_filename: Optional[str] = None) -> Tuple[bytes, int, int, bytes]:
-    """Compiles C source for iceFUN User RAM (`0x00002000`) using bundled `riscv-none-elf-gcc`.
+def _compile_c_with_rv32cc(source_text: str, source_filename: Optional[str] = None) -> Dict[str, object]:
+    """Compiles C source to User RAM machine code via built-in `rv32cc.dll` + `RV32IAssembler`."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = _find_repo_root()
+    include_dirs: List[str] = []
+    if source_filename:
+        src_dir = os.path.dirname(os.path.abspath(source_filename))
+        if os.path.isdir(src_dir):
+            include_dirs.append(src_dir)
+    bundled_inc = os.path.join(here, "include")
+    if os.path.isdir(bundled_inc):
+        include_dirs.append(bundled_inc)
+    fw_inc = os.path.join(root, "fw")
+    if os.path.isdir(fw_inc) and fw_inc not in include_dirs:
+        include_dirs.append(fw_inc)
 
-    Returns `(bin_bytes, load_addr, entry_pc, elf_bytes)`.
-    """
+    asm_text = compile_c_to_rv32i_asm(
+        source_text,
+        source_filename=source_filename,
+        include_dirs=include_dirs,
+        emit_debug_info=True,
+    )
+    asm = RV32IAssembler()
+    bin_bytes, origin = asm.assemble(asm_text, default_origin=RAM_BASE)
+    if len(bin_bytes) > USER_RAM_SIZE:
+        raise RuntimeError(
+            f"Compiled binary is {len(bin_bytes)} bytes, exceeding {USER_RAM_SIZE}-byte User RAM limit (0x2000..0x2BFF)."
+        )
+
+    addr_to_sym: Dict[int, str] = {}
+    for name, addr in asm.label_to_addr.items():
+        if not name or name.startswith(".L"):
+            continue
+        a = addr & WORD32_MASK
+        if a not in addr_to_sym or (addr_to_sym[a].startswith("_") and not name.startswith("_")):
+            addr_to_sym[a] = name
+
+    return {
+        "bin_bytes": bin_bytes,
+        "load_addr": origin,
+        "entry_pc": origin,
+        "elf_bytes": None,
+        "symbols": addr_to_sym,
+        "source_lines": dict(asm.addr_to_source_loc),
+        "asm_text": asm_text,
+        "compiler_used": "rv32cc",
+    }
+
+
+def _compile_c_with_gcc(source_text: str, source_filename: Optional[str] = None) -> Dict[str, object]:
+    """Compiles C source for iceFUN User RAM (`0x00002000`) using bundled `riscv-none-elf-gcc`."""
     gcc = find_riscv_tool("riscv-none-elf-gcc")
     objcopy = find_riscv_tool("riscv-none-elf-objcopy")
     if not gcc or not objcopy:
@@ -781,4 +890,46 @@ def compile_c_source(source_text: str, source_filename: Optional[str] = None) ->
             f"Compiled binary is {len(bin_bytes)} bytes, exceeding {USER_RAM_SIZE}-byte User RAM limit (0x2000..0x2BFF)."
         )
 
-    return bin_bytes, RAM_BASE, RAM_BASE, elf_bytes
+    return {
+        "bin_bytes": bin_bytes,
+        "load_addr": RAM_BASE,
+        "entry_pc": RAM_BASE,
+        "elf_bytes": elf_bytes,
+        "symbols": {},
+        "source_lines": {},
+        "asm_text": "",
+        "compiler_used": "gcc",
+    }
+
+
+def compile_c_source_ex(
+    source_text: str,
+    source_filename: Optional[str] = None,
+    compiler_mode: str = C_COMPILER_AUTO,
+) -> Dict[str, object]:
+    """Compiles C source using `rv32cc` (built-in) or `riscv-none-elf-gcc` (fallback).
+
+    Returns a dict containing `bin_bytes`, `load_addr`, `entry_pc`, `elf_bytes`,
+    `symbols`, `source_lines`, `asm_text`, and `compiler_used`.
+    """
+    mode = (compiler_mode or C_COMPILER_AUTO).lower()
+    if mode == C_COMPILER_BUILTIN:
+        return _compile_c_with_rv32cc(source_text, source_filename=source_filename)
+    if mode == C_COMPILER_GCC:
+        return _compile_c_with_gcc(source_text, source_filename=source_filename)
+    if is_rv32cc_available():
+        return _compile_c_with_rv32cc(source_text, source_filename=source_filename)
+    return _compile_c_with_gcc(source_text, source_filename=source_filename)
+
+
+def compile_c_source(
+    source_text: str,
+    source_filename: Optional[str] = None,
+    compiler_mode: str = C_COMPILER_AUTO,
+) -> Tuple[bytes, int, int, Optional[bytes]]:
+    """Compiles C source for iceFUN User RAM (`0x00002000`).
+
+    Returns `(bin_bytes, load_addr, entry_pc, elf_bytes_or_None)`.
+    """
+    res = compile_c_source_ex(source_text, source_filename=source_filename, compiler_mode=compiler_mode)
+    return res["bin_bytes"], res["load_addr"], res["entry_pc"], res["elf_bytes"]

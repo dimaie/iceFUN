@@ -46,6 +46,7 @@ from .constants import (
     FONT_MONO_SM,
     FONT_MONO_SM_BOLD,
     FONT_UI_SMALL_BOLD,
+    INSN_HOVER_TOOLTIP_DELAY_MS,
     MAX_INLINE_SOURCE_CHARS,
     MEM_FORMAT_BIN,
     MEM_FORMAT_CHAR,
@@ -64,6 +65,7 @@ from .constants import (
     WORD32_MASK,
 )
 from .rv32i_disassembler import RV32IDisassembler, format_memory_operand_tooltip
+from .rv32i_help import format_instruction_help, get_instruction_help
 from .transport import parse_address
 
 
@@ -506,6 +508,21 @@ class MemoryPanel(tk.Frame):
             return inst.mem_operand
         return None
 
+    def _get_hovered_mnemonic(self, row_idx: int, x_px: int):
+        if row_idx < 0 or row_idx >= len(self.disasm_rows):
+            return None
+        inst = self.disasm_rows[row_idx].get("inst")
+        if not inst or not inst.mnemonic:
+            return None
+        if get_instruction_help(inst.mnemonic) is None:
+            return None
+        if self._disasm_font is None:
+            self._disasm_font = tkfont.Font(font=FONT_MONO_SM_BOLD)
+        mnem_w = self._disasm_font.measure(inst.mnemonic)
+        if 0 <= x_px <= (mnem_w + 4):
+            return inst.mnemonic
+        return None
+
     def _position_tooltip(self, x_root: int, y_root: int):
         if not self._hover_tooltip or not self._hover_tooltip.winfo_exists():
             return
@@ -535,67 +552,7 @@ class MemoryPanel(tk.Frame):
             self._hover_tooltip = None
             self._hover_tooltip_lbl = None
 
-    def _on_asm_hover_motion(self, event, row_idx: int):
-        mem_op = self._get_hovered_mem_operand(row_idx, event.x)
-        if mem_op is None:
-            self._hide_mem_tooltip()
-            return
-
-        dbg = getattr(self.app, "debugger", None)
-        state = dbg.get_state() if dbg else None
-        eff_addr = mem_op.resolve(state)
-        target_key = (row_idx, eff_addr, mem_op.size_bytes)
-
-        if self._hover_target == target_key and self._hover_tooltip and self._hover_tooltip.winfo_exists():
-            self._position_tooltip(event.x_root, event.y_root)
-            return
-
-        if self._hover_after_id:
-            try:
-                self.after_cancel(self._hover_after_id)
-            except Exception:
-                pass
-            self._hover_after_id = None
-
-        self._hover_target = target_key
-        x_root, y_root = event.x_root, event.y_root
-        try:
-            self._hover_after_id = self.after(
-                MEM_HOVER_TOOLTIP_DELAY_MS,
-                lambda r=row_idx, op=mem_op, tk_key=target_key, xr=x_root, yr=y_root: self._show_mem_tooltip(
-                    r, op, xr, yr, expected_key=tk_key
-                ),
-            )
-        except Exception:
-            pass
-
-    def _show_mem_tooltip(self, row_idx: int, mem_op, x_root: int, y_root: int, expected_key=None):
-        self._hover_after_id = None
-        try:
-            if not self.winfo_exists():
-                return
-        except Exception:
-            return
-        if row_idx < 0 or row_idx >= len(self.disasm_rows):
-            return
-        inst = self.disasm_rows[row_idx].get("inst")
-        if not inst or inst.mem_operand != mem_op:
-            return
-
-        dbg = getattr(self.app, "debugger", None)
-        if not dbg:
-            return
-        state = dbg.get_state()
-        eff_addr = mem_op.resolve(state)
-        target_key = expected_key or (row_idx, eff_addr, mem_op.size_bytes)
-        if self._hover_target is not None and self._hover_target != target_key:
-            return
-        self._hover_target = target_key
-
-        sym_tbl = getattr(dbg, "debug_symbols", None)
-        sym_name = sym_tbl.get_symbol(eff_addr) if (sym_tbl and sym_tbl.has_data()) else ""
-        text = format_memory_operand_tooltip(mem_op, state, dbg.memory, symbol_name=sym_name or "")
-
+    def _set_tooltip_text(self, text: str, x_root: int, y_root: int):
         if self._hover_tooltip is None or not self._hover_tooltip.winfo_exists():
             tip = tk.Toplevel(self)
             tip.wm_overrideredirect(True)
@@ -620,8 +577,119 @@ class MemoryPanel(tk.Frame):
             self._hover_tooltip_lbl = lbl
         else:
             self._hover_tooltip_lbl.config(text=text)
-
         self._position_tooltip(x_root, y_root)
+
+    def _on_asm_hover_motion(self, event, row_idx: int):
+        mem_op = self._get_hovered_mem_operand(row_idx, event.x)
+        if mem_op is not None:
+            dbg = getattr(self.app, "debugger", None)
+            state = dbg.get_state() if dbg else None
+            eff_addr = mem_op.resolve(state)
+            target_key = ("mem", row_idx, eff_addr, mem_op.size_bytes)
+
+            if self._hover_target == target_key and self._hover_tooltip and self._hover_tooltip.winfo_exists():
+                self._position_tooltip(event.x_root, event.y_root)
+                return
+
+            if self._hover_after_id:
+                try:
+                    self.after_cancel(self._hover_after_id)
+                except Exception:
+                    pass
+                self._hover_after_id = None
+
+            self._hover_target = target_key
+            x_root, y_root = event.x_root, event.y_root
+            try:
+                self._hover_after_id = self.after(
+                    MEM_HOVER_TOOLTIP_DELAY_MS,
+                    lambda r=row_idx, op=mem_op, tk_key=target_key, xr=x_root, yr=y_root: self._show_mem_tooltip(
+                        r, op, xr, yr, expected_key=tk_key
+                    ),
+                )
+            except Exception:
+                pass
+            return
+
+        mnemonic = self._get_hovered_mnemonic(row_idx, event.x)
+        if mnemonic is not None:
+            target_key = ("insn", row_idx, mnemonic.lower())
+            if self._hover_target == target_key and self._hover_tooltip and self._hover_tooltip.winfo_exists():
+                self._position_tooltip(event.x_root, event.y_root)
+                return
+
+            if self._hover_after_id:
+                try:
+                    self.after_cancel(self._hover_after_id)
+                except Exception:
+                    pass
+                self._hover_after_id = None
+
+            self._hover_target = target_key
+            x_root, y_root = event.x_root, event.y_root
+            try:
+                self._hover_after_id = self.after(
+                    INSN_HOVER_TOOLTIP_DELAY_MS,
+                    lambda r=row_idx, mn=mnemonic, tk_key=target_key, xr=x_root, yr=y_root: self._show_insn_tooltip(
+                        r, mn, xr, yr, expected_key=tk_key
+                    ),
+                )
+            except Exception:
+                pass
+            return
+
+        self._hide_mem_tooltip()
+
+    def _show_insn_tooltip(self, row_idx: int, mnemonic: str, x_root: int, y_root: int, expected_key=None):
+        self._hover_after_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        if row_idx < 0 or row_idx >= len(self.disasm_rows):
+            return
+        inst = self.disasm_rows[row_idx].get("inst")
+        if not inst or inst.mnemonic.lower() != mnemonic.lower():
+            return
+
+        target_key = expected_key or ("insn", row_idx, mnemonic.lower())
+        if self._hover_target is not None and self._hover_target != target_key:
+            return
+        self._hover_target = target_key
+
+        text = format_instruction_help(mnemonic)
+        if not text:
+            return
+        self._set_tooltip_text(text, x_root, y_root)
+
+    def _show_mem_tooltip(self, row_idx: int, mem_op, x_root: int, y_root: int, expected_key=None):
+        self._hover_after_id = None
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        if row_idx < 0 or row_idx >= len(self.disasm_rows):
+            return
+        inst = self.disasm_rows[row_idx].get("inst")
+        if not inst or inst.mem_operand != mem_op:
+            return
+
+        dbg = getattr(self.app, "debugger", None)
+        if not dbg:
+            return
+        state = dbg.get_state()
+        eff_addr = mem_op.resolve(state)
+        target_key = expected_key or ("mem", row_idx, eff_addr, mem_op.size_bytes)
+        if self._hover_target is not None and self._hover_target != target_key:
+            return
+        self._hover_target = target_key
+
+        sym_tbl = getattr(dbg, "debug_symbols", None)
+        sym_name = sym_tbl.get_symbol(eff_addr) if (sym_tbl and sym_tbl.has_data()) else ""
+        text = format_memory_operand_tooltip(mem_op, state, dbg.memory, symbol_name=sym_name or "")
+        self._set_tooltip_text(text, x_root, y_root)
 
         if dbg.is_connected and getattr(dbg, "app_loaded", False) and not dbg.running_target:
             def on_peek_done(raw_bytes):

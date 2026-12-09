@@ -16,6 +16,9 @@ from .console_window import ConsoleWindow
 from .constants import (
     ANIMATE_INTERVAL_MS,
     APP_KIND_ROM,
+    C_COMPILER_AUTO,
+    C_COMPILER_BUILTIN,
+    C_COMPILER_GCC,
     CODE_SYNC_WINDOW_BYTES,
     COLOR_ACCENT_BLUE,
     COLOR_BUSY,
@@ -177,6 +180,29 @@ class App(tk.Tk):
         self.debug_menu.add_command(label=MENU_DEBUG_UNLOAD_APP, command=self.on_unload_program)
         self.debug_menu.add_separator()
         self.debug_menu.add_command(label=MENU_DEBUG_COMPILE, accelerator="F9", command=self.on_compile)
+
+        self.c_compiler_var = tk.StringVar(value=self.debugger.c_compiler_mode)
+        self.c_compiler_menu = tk.Menu(self.debug_menu, tearoff=0)
+        self.c_compiler_menu.add_radiobutton(
+            label="Auto (Built-in RV32CC)",
+            variable=self.c_compiler_var,
+            value=C_COMPILER_AUTO,
+            command=self.on_change_c_compiler_mode,
+        )
+        self.c_compiler_menu.add_radiobutton(
+            label="Built-in (RV32CC)",
+            variable=self.c_compiler_var,
+            value=C_COMPILER_BUILTIN,
+            command=self.on_change_c_compiler_mode,
+        )
+        self.c_compiler_menu.add_radiobutton(
+            label="External GCC (-Os)",
+            variable=self.c_compiler_var,
+            value=C_COMPILER_GCC,
+            command=self.on_change_c_compiler_mode,
+        )
+        self.debug_menu.add_cascade(label="C Compiler", menu=self.c_compiler_menu)
+
         self.debug_menu.add_separator()
         self.debug_menu.add_command(label=MENU_DEBUG_RUN, accelerator="F5", command=self.on_run)
         self.debug_menu.add_command(label=MENU_DEBUG_STEP_OVER, accelerator="F10", command=self.on_step_over)
@@ -681,11 +707,24 @@ class App(tk.Tk):
             self.debugger.stop()
         self.destroy()
 
+    def on_change_c_compiler_mode(self):
+        self.debugger.c_compiler_mode = self.c_compiler_var.get()
+
     def on_compile(self, event=None):
         if self.animating or not self.code_editor.has_content():
             return "break"
         self.compile_code()
         return "break"
+
+    def _compiler_tag(self):
+        used = getattr(self.debugger, "last_compiler_used", "")
+        if used == "rv32cc":
+            return " [RV32CC]"
+        if used == "gcc":
+            return " [GCC]"
+        if used == "asm":
+            return " [ASM]"
+        return ""
 
     def compile_code(self, quiet=False):
         text = self.code_editor.get_text()
@@ -699,8 +738,9 @@ class App(tk.Tk):
                 self.debugger.original_memory.write_bytes(origin, code_bytes)
                 self.debugger.current_state.pc = entry_pc
                 self.debugger.is_dirty = False
+                tag = self._compiler_tag()
                 self.set_status_success(
-                    f"Built {len(code_bytes)} B @ 0x{origin:08X} (Offline — connect Target to upload)"
+                    f"Built{tag} {len(code_bytes)} B @ 0x{origin:08X} (Offline — connect Target to upload)"
                 )
                 self.update_ui()
                 return True
@@ -718,7 +758,10 @@ class App(tk.Tk):
             for p in self.memory_panels:
                 if p.is_debug_mode() and p.follow_pc_var.get():
                     p.start_var.set(f"{pc:08X}")
-            self.set_status_success(f"Uploaded to User RAM @ 0x{pc:08X} (Halted — F5 Run, F10 Step Over, F11 Step Into)")
+            tag = self._compiler_tag()
+            self.set_status_success(
+                f"Uploaded{tag} to User RAM @ 0x{pc:08X} (Halted — F5 Run, F10 Step Over, F11 Step Into)"
+            )
             self.update_ui()
 
         try:
